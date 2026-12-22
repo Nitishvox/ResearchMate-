@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <title type="html">ArXiv Query: search_query=all:AI AND all:healthcare&amp;start=0&amp;max_results=8</title>
+  <id>http://arxiv.org/api/sample</id>
+  <updated>2026-12-22T00:00:00-05:00</updated>
+  <opensearch:totalResults xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">2</opensearch:totalResults>
+  <entry>
+    <id>http://arxiv.org/abs/2401.00001v1</id>
+    <updated>2024-01-02T18:00:00Z</updated>
+    <published>2024-01-02T18:00:00Z</published>
+    <title>Artificial Intelligence in Healthcare:
+  A Review of Clinical Applications</title>
+    <summary>  Artificial intelligence is changing diagnosis and care delivery.
+
+  We review clinical applications and open challenges.
+</summary>
+    <author>
+      <name>Ada Lovelace</name>
+    </author>
+    <author>
+      <name>Grace Hopper</name>
+    </author>
+    <link href="http://arxiv.org/abs/2401.00001v1" rel="alternate" type="text/html"/>
+    <link title="pdf" href="http://arxiv.org/pdf/2401.00001v1" rel="related" type="application/pdf"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2312.00002v2</id>
+    <updated>2023-12-10T12:00:00Z</updated>
+    <published>2023-12-10T12:00:00Z</published>
+    <title>Ethics of Machine Learning in Medicine</title>
+    <summary>A short note on fairness, consent and accountability.</summary>
+    <author>
+      <name>Alan Turing</name>
+    </author>
+    <link href="http://arxiv.org/abs/2312.00002v2" rel="alternate" type="text/html"/>
+  </entry>
+</feed>
