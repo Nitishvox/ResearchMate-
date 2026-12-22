@@ -1,0 +1,29 @@
+{
+  "total": 3,
+  "offset": 0,
+  "data": [
+    {
+      "paperId": "abc123",
+      "title": "Artificial Intelligence in Healthcare: A Review",
+      "abstract": "We review AI applications in diagnosis and care delivery.",
+      "year": 2024,
+      "authors": [
+        {"authorId": "1", "name": "Ada Lovelace"},
+        {"authorId": "2", "name": "Grace Hopper"}
+      ],
+      "url": "https://www.semanticscholar.org/paper/abc123"
+    },
+    {
+      "paperId": "def456",
+      "title": "Ethics of Clinical Machine Learning",
+      "abstract": null,
+      "year": null,
+      "authors": null,
+      "url": null
+    },
+    {
+      "paperId": "ghi789",
+      "title": "Diagnosis with Deep Learning"
+    }
+  ]
+}
