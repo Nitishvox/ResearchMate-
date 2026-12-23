@@ -21,7 +21,7 @@ API_KEY_ENV = "SEMANTIC_SCHOLAR_API_KEY"
 MIN_INTERVAL_SECONDS = 1.0
 TIMEOUT_SECONDS = 20.0
 MAX_RESULTS = 40
-FIELDS = "title,authors,year,abstract,url,paperId"
+FIELDS = "title,authors,year,abstract,url,paperId,externalIds,openAccessPdf"
 _PAPER_URL = "https://www.semanticscholar.org/paper/"
 
 
@@ -75,6 +75,21 @@ def parse_response(payload: object) -> list[Paper]:
         if isinstance(year, bool) or not isinstance(year, int):
             year = None
 
+        doi = ""
+        arxiv_id = ""
+        external = item.get("externalIds")
+        if isinstance(external, dict):
+            doi = _clean(external.get("DOI"))
+            arxiv_id = _clean(external.get("ArXiv"))
+
+        pdf_url = ""
+        open_pdf = item.get("openAccessPdf")
+        if isinstance(open_pdf, dict):
+            pdf_url = _clean(open_pdf.get("url"))
+        if arxiv_id:
+            # arXiv PDFs can be embedded in the reader; publisher PDFs often cannot.
+            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
+
         papers.append(
             Paper(
                 title=title,
@@ -83,6 +98,9 @@ def parse_response(payload: object) -> list[Paper]:
                 abstract=_clean(item.get("abstract")),
                 link=link,
                 source="semantic_scholar",
+                doi=doi or None,
+                arxiv_id=arxiv_id or None,
+                pdf_url=pdf_url or None,
             )
         )
     return papers

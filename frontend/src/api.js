@@ -1,0 +1,54 @@
+async function request(path, options) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error(
+      "Cannot reach the server. Start the backend on port 8000 and try again."
+    );
+  }
+
+  if (!response.ok) {
+    let detail = `Request failed (HTTP ${response.status}).`;
+    try {
+      const data = await response.json();
+      if (typeof data.detail === "string") {
+        detail = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        detail = data.detail.map((item) => item.msg).join(" ");
+      }
+    } catch {
+      // Keep the default message.
+    }
+    throw new Error(detail);
+  }
+
+  if (response.status === 204) {
+    return null;
+  }
+  return response.json();
+}
+
+export function getHealth() {
+  return request("/api/health");
+}
+
+export function listResearch() {
+  return request("/api/research");
+}
+
+export function getResearch(id) {
+  return request(`/api/research/${encodeURIComponent(id)}`);
+}
+
+export function deleteResearch(id) {
+  return request(`/api/research/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function createResearch(topic, maxResults) {
+  return request("/api/research", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic, max_results: maxResults }),
+  });
+}

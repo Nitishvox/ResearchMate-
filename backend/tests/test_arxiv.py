@@ -80,12 +80,14 @@ def test_search_returns_papers_from_sample_response():
     )
     assert first.link == "http://arxiv.org/abs/2401.00001v1"
     assert first.source == "arxiv"
+    assert first.pdf_url == "https://arxiv.org/pdf/2401.00001"
 
     second = papers[1]
     assert second.title == "Ethics of Machine Learning in Medicine"
     assert second.authors == ["Alan Turing"]
     assert second.year == 2023
     assert second.link == "http://arxiv.org/abs/2312.00002v2"
+    assert second.pdf_url == "https://arxiv.org/pdf/2312.00002"
 
     assert captured["search_query"] == "all:impact AND all:ai AND all:healthcare"
     assert captured["max_results"] == "8"
@@ -292,6 +294,60 @@ def test_build_query_drops_stop_words():
         "all:impact AND all:ai AND all:healthcare"
     )
     assert arxiv.build_query("  of the  ") == 'all:"of the"'
+
+
+def test_build_query_drops_request_words_and_fixes_common_typos():
+    assert arxiv.build_query(
+        "provide me a reserch paper on increasing development of AI and thier phase"
+    ) == "all:increasing AND all:development AND all:ai AND all:phase"
+    assert arxiv.build_query("Please show me a summary about quantum error correction") == (
+        "all:quantum AND all:error AND all:correction"
+    )
+
+
+def test_search_tries_looser_query_when_strict_query_finds_nothing():
+    xml_text = FIXTURE.read_text(encoding="utf-8")
+    queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = dict(request.url.params)["search_query"]
+        queries.append(query)
+        if " OR " in query:
+            return httpx.Response(200, text=xml_text)
+        return httpx.Response(200, text=EMPTY_FEED)
+
+    limiter, _ = make_limiter()
+
+    async def run():
+        async with make_client(handler) as client:
+            return await arxiv.search(
+                "increasing development of AI phase", 5, client=client, limiter=limiter
+            )
+
+    papers = asyncio.run(run())
+
+    assert len(papers) == 2
+    assert queries == [
+        "all:increasing AND all:development AND all:ai AND all:phase",
+        "all:increasing OR all:development OR all:ai OR all:phase",
+    ]
+
+
+def test_search_does_not_try_looser_query_for_two_words():
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, text=EMPTY_FEED)
+
+    limiter, _ = make_limiter()
+
+    async def run():
+        async with make_client(handler) as client:
+            return await arxiv.search("quantum banana", client=client, limiter=limiter)
+
+    assert asyncio.run(run()) == []
+    assert len(calls) == 1
 
 
 def test_build_query_handles_quotes_and_symbols():

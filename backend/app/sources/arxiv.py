@@ -24,13 +24,62 @@ USER_AGENT = "ResearchMate/0.1 (academic research assistant)"
 
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 _ATOM = {"a": _ATOM_NS}
+_ARXIV_NS = "http://arxiv.org/schemas/atom"
+_ARXIV = {"arxiv": _ARXIV_NS}
+_ARXIV_ID_RE = re.compile(r"v\d+$")
 
+# Words that do not help an arXiv search: grammar words and request words such as
+# "provide me a research paper about". They are dropped before the query is built.
 _STOP_WORDS = frozenset(
     {
-        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
-        "in", "is", "it", "of", "on", "or", "the", "to", "what", "with",
+        "a", "about", "above", "across", "after", "again", "against", "all", "along",
+        "also", "am", "among", "an", "and", "any", "are", "around", "article",
+        "articles", "as", "at", "be", "been", "before", "being", "below", "between",
+        "brief", "but", "by", "can", "concerning", "could", "current", "describe",
+        "did", "do", "does", "down", "during", "each", "explain", "find", "for", "from",
+        "further", "get", "give", "had", "has", "have", "he", "hello", "help", "her",
+        "here", "hi", "his", "how", "i", "if", "in", "info", "information", "into",
+        "is", "it", "its", "just", "know", "latest", "let", "like", "list", "may",
+        "me", "might", "mine", "more", "most", "must", "my", "need", "new", "no",
+        "nor", "not", "now", "of", "off", "on", "once", "only", "onto", "or",
+        "other", "our", "out", "over", "own", "paper", "papers", "per", "please",
+        "provide", "recent", "recently", "regarding", "related", "report", "research",
+        "same", "shall", "she", "show", "so", "some", "such", "summary", "tell",
+        "than", "thank", "thanks", "that", "the", "their", "them", "then", "there",
+        "these", "they", "this", "those", "through", "to", "today", "too", "topic",
+        "under", "upon", "us", "use", "used", "using", "versus", "very", "via", "vs",
+        "want", "was", "we", "were", "what", "when", "where", "which", "who", "whom",
+        "whose", "why", "will", "with", "within", "without", "would", "write", "you",
+        "your",
     }
 )
+
+# Common spelling mistakes mapped to the right word before the stop-word check.
+_TYPOS = {
+    "adn": "and",
+    "algoritm": "algorithm",
+    "algoritms": "algorithms",
+    "artifical": "artificial",
+    "climat": "climate",
+    "developement": "development",
+    "educaton": "education",
+    "enviroment": "environment",
+    "goverment": "government",
+    "heathcare": "healthcare",
+    "helth": "health",
+    "helthcare": "healthcare",
+    "inteligence": "intelligence",
+    "intelligance": "intelligence",
+    "medecine": "medicine",
+    "phisics": "physics",
+    "quantom": "quantum",
+    "reaserch": "research",
+    "recieve": "receive",
+    "reearch": "research",
+    "reserch": "research",
+    "teh": "the",
+    "thier": "their",
+}
 
 
 class ArxivError(Exception):
@@ -42,23 +91,47 @@ def _clean(text: str | None) -> str:
     return " ".join((text or "").split())
 
 
+def _content_terms(topic: str) -> list[str]:
+    """Return the useful search words of a topic, without duplicates."""
+    words = re.findall(r"[A-Za-z0-9]+", topic.lower())
+    fixed = [_TYPOS.get(w, w) for w in words]
+    terms = [w for w in fixed if w not in _STOP_WORDS]
+    # Remove duplicates but keep the original order.
+    return list(dict.fromkeys(terms))
+
+
+def content_terms(topic: str) -> list[str]:
+    """Public name for the shared topic-word helper used by other sources."""
+    return _content_terms(topic)
+
+
 def build_query(topic: str) -> str:
     """Turn a free-text topic into an arXiv API search query.
 
     Only letters and digits from the topic reach the query, so quotes, colons
-    and other symbols cannot break the query syntax.
+    and other symbols cannot break the query syntax. Request words such as
+    "provide me a research paper about" are dropped.
     """
-    words = re.findall(r"[A-Za-z0-9]+", topic.lower())
-    terms = [w for w in words if w not in _STOP_WORDS]
+    terms = _content_terms(topic)
     if not terms:
         # No useful words: fall back to a quoted phrase, without quotes or backslashes.
         safe = _clean(re.sub(r'["\\]', " ", topic))
         if not safe:
             raise ValueError("topic must contain at least one word")
         return f'all:"{safe}"'
-    # Remove duplicates but keep the original order.
-    unique = list(dict.fromkeys(terms))
-    return " AND ".join(f"all:{term}" for term in unique)
+    return " AND ".join(f"all:{term}" for term in terms)
+
+
+def build_relaxed_query(topic: str) -> str | None:
+    """Return a looser query that accepts any of the topic words, or None.
+
+    Used only when the strict query finds nothing. Needs at least three words,
+    so the result stays related to the topic.
+    """
+    terms = _content_terms(topic)
+    if len(terms) < 3:
+        return None
+    return " OR ".join(f"all:{term}" for term in terms)
 
 
 # One limiter and one client for the whole app.
@@ -105,6 +178,10 @@ def parse_feed(xml_text: str) -> list[Paper]:
         if not title:
             continue
 
+        entry_id = _clean(entry.findtext("a:id", default="", namespaces=_ATOM))
+        arxiv_id = _ARXIV_ID_RE.sub("", entry_id.rsplit("/", 1)[-1]) if entry_id else ""
+        doi = _clean(entry.findtext("arxiv:doi", default="", namespaces=_ARXIV))
+
         link = ""
         for link_el in entry.findall("a:link", _ATOM):
             if link_el.get("rel") == "alternate":
@@ -132,6 +209,10 @@ def parse_feed(xml_text: str) -> list[Paper]:
                 abstract=_clean(entry.findtext("a:summary", default="", namespaces=_ATOM)),
                 link=link,
                 source="arxiv",
+                doi=doi or None,
+                arxiv_id=arxiv_id or None,
+                # arXiv PDFs allow embedding, so the side-by-side reader can show them.
+                pdf_url=f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else None,
             )
         )
     return papers
@@ -151,23 +232,34 @@ async def search(
         raise ValueError("max_results must be at least 1")
     max_results = min(max_results, MAX_RESULTS)
 
-    params = {
-        "search_query": build_query(topic),
-        "start": 0,
-        "max_results": max_results,
-        "sortBy": "relevance",
-        "sortOrder": "descending",
-    }
-    try:
-        response = await get_with_retries(
-            client or get_client(),
-            API_URL,
-            params=params,
-            limiter=limiter or SHARED_LIMITER,
-        )
-    except httpx.HTTPError as exc:
-        raise ArxivError(f"arXiv API request failed ({type(exc).__name__})") from exc
+    queries = [build_query(topic)]
+    relaxed = build_relaxed_query(topic)
+    if relaxed and relaxed not in queries:
+        queries.append(relaxed)
 
-    if response.status_code != 200:
-        raise ArxivError(f"arXiv API returned HTTP {response.status_code}")
-    return parse_feed(response.text)
+    http = client or get_client()
+    papers: list[Paper] = []
+    for query in queries:
+        params = {
+            "search_query": query,
+            "start": 0,
+            "max_results": max_results,
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        }
+        try:
+            response = await get_with_retries(
+                http,
+                API_URL,
+                params=params,
+                limiter=limiter or SHARED_LIMITER,
+            )
+        except httpx.HTTPError as exc:
+            raise ArxivError(f"arXiv API request failed ({type(exc).__name__})") from exc
+
+        if response.status_code != 200:
+            raise ArxivError(f"arXiv API returned HTTP {response.status_code}")
+        papers = parse_feed(response.text)
+        if papers:
+            break
+    return papers
