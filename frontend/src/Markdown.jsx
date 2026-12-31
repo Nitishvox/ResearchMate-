@@ -45,7 +45,8 @@ function renderInline(text, onCitation) {
 
 // Small Markdown renderer for headings, lists, paragraphs and inline styles.
 // Citation marks like [1] become buttons when onCitation is given.
-export default function Markdown({ text, onCitation }) {
+// Every heading gets a stable id (md-sec-N) so the report can link to sections.
+function Markdown({ text, onCitation }) {
   const lines = (text || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
   let list = null;
@@ -96,12 +97,18 @@ export default function Markdown({ text, onCitation }) {
   }
   flushList();
 
+  let headingIndex = -1;
   return (
     <div className="md">
       {blocks.map((block, index) => {
         if (block.type === "heading") {
+          headingIndex += 1;
           const Tag = `h${Math.max(block.level, 2)}`;
-          return <Tag key={index}>{renderInline(block.text, onCitation)}</Tag>;
+          return (
+            <Tag key={index} id={`md-sec-${headingIndex}`}>
+              {renderInline(block.text, onCitation)}
+            </Tag>
+          );
         }
         if (block.type === "ul" || block.type === "ol") {
           const Tag = block.type;
@@ -118,3 +125,5 @@ export default function Markdown({ text, onCitation }) {
     </div>
   );
 }
+
+export default React.memo(Markdown);

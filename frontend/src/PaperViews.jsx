@@ -16,9 +16,26 @@ function copyLabel(copied, key, base) {
 }
 
 // Dense, scannable table of papers. Citation numbers stay tied to the brief.
-export function PaperTable({ rows, sort, expandedNumber, onToggle, onRead, onCopy, copied }) {
+// Year, Cited and Paper headers are buttons that change the sort order.
+export function PaperTable({ rows, sort, expandedNumber, onToggle, onRead, onCopy, copied, onSort }) {
   const yearSort = sort === "newest" ? "descending" : sort === "oldest" ? "ascending" : "none";
   const citedSort = sort === "cited" ? "descending" : "none";
+  const titleSort = sort === "title" ? "ascending" : "none";
+  const sortButton = (label, active, mark, next, ariaLabel) => (
+    <button
+      type="button"
+      className={`th-sort ${active ? "on" : ""}`}
+      onClick={() => onSort?.(next())}
+      aria-label={ariaLabel}
+      title={ariaLabel}
+      disabled={!onSort}
+    >
+      {label}
+      <span className="sort-mark" aria-hidden="true">
+        {active ? mark : "↕"}
+      </span>
+    </button>
+  );
 
   return (
     <div className="table-wrap">
@@ -31,17 +48,35 @@ export function PaperTable({ rows, sort, expandedNumber, onToggle, onRead, onCop
             <th scope="col" className="col-num">
               #
             </th>
-            <th scope="col" className="col-paper">
-              Paper
+            <th scope="col" className="col-paper" aria-sort={titleSort}>
+              {sortButton(
+                "Paper",
+                sort === "title",
+                "↑",
+                () => (sort === "title" ? "relevance" : "title"),
+                sort === "title" ? "Back to citation order" : "Sort by title A to Z"
+              )}
             </th>
             <th scope="col" className="col-year num" aria-sort={yearSort}>
-              Year
+              {sortButton(
+                "Year",
+                sort === "newest" || sort === "oldest",
+                sort === "newest" ? "↓" : "↑",
+                () => (sort === "newest" ? "oldest" : "newest"),
+                sort === "newest" ? "Sort oldest first" : "Sort newest first"
+              )}
             </th>
             <th scope="col" className="col-source">
               Source
             </th>
             <th scope="col" className="col-cited num" aria-sort={citedSort}>
-              Cited
+              {sortButton(
+                "Cited",
+                sort === "cited",
+                "↓",
+                () => (sort === "cited" ? "relevance" : "cited"),
+                sort === "cited" ? "Back to citation order" : "Sort by most cited"
+              )}
             </th>
             <th scope="col" className="col-check">
               Check

@@ -134,3 +134,131 @@ export function validationPillClass(counts) {
   if (counts.partial) return "v-partial";
   return "v-authorised";
 }
+
+// ---------- Export helpers ----------
+
+export function fileSlug(text) {
+  const slug = String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return slug || "researchmate";
+}
+
+function bibtexClean(value) {
+  return String(value || "")
+    .replace(/[\\{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function titleWord(title) {
+  const words = String(title || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+  return words.find((word) => word.length > 3) || words[0] || "paper";
+}
+
+function bibtexKey(paper, used) {
+  const first = (paper.authors || [])[0] || "unknown";
+  const parts = String(first)
+    .replace(/[^A-Za-z\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const last = (parts[parts.length - 1] || "unknown").toLowerCase().replace(/[^a-z0-9]/g, "") || "unknown";
+  const base = `${last}${paper.year || "nd"}${titleWord(paper.title)}`;
+  let key = base;
+  let suffix = 0;
+  while (used.has(key)) {
+    suffix += 1;
+    key = `${base}${String.fromCharCode(96 + suffix)}`;
+  }
+  used.add(key);
+  return key;
+}
+
+// BibTeX file with one @article entry per paper.
+export function toBibTeX(record) {
+  const used = new Set();
+  const entries = (record.papers || []).map((paper) => {
+    const fields = [];
+    const push = (name, value) => {
+      const text = bibtexClean(value);
+      if (text) fields.push(`  ${name} = {${text}}`);
+    };
+    push("title", paper.title);
+    push(
+      "author",
+      (paper.authors || [])
+        .map(bibtexClean)
+        .filter(Boolean)
+        .join(" and ")
+    );
+    push("year", paper.year || "");
+    push("journal", paper.venue || sourceLabel(paper.source));
+    push("doi", paper.doi || "");
+    if (paper.arxiv_id) {
+      push("eprint", paper.arxiv_id);
+      push("archiveprefix", "arXiv");
+    }
+    push("url", paper.link || "");
+    return `@article{${bibtexKey(paper, used)},\n${fields.join(",\n")}\n}`;
+  });
+  const header = `% ResearchMate export: ${bibtexClean(record.topic)}\n`;
+  return header + (entries.join("\n\n") || "% No papers.") + "\n";
+}
+
+// RIS file that reference managers such as Zotero and EndNote can import.
+export function toRIS(record) {
+  const flat = (text) => String(text || "").replace(/\s+/g, " ").trim();
+  const lines = [];
+  for (const paper of record.papers || []) {
+    lines.push("TY  - JOUR");
+    if (flat(paper.title)) lines.push(`TI  - ${flat(paper.title)}`);
+    for (const author of paper.authors || []) {
+      if (flat(author)) lines.push(`AU  - ${flat(author)}`);
+    }
+    if (paper.year) lines.push(`PY  - ${paper.year}`);
+    lines.push(`JO  - ${flat(paper.venue || sourceLabel(paper.source))}`);
+    if (paper.doi) lines.push(`DO  - ${flat(paper.doi)}`);
+    if (paper.arxiv_id) lines.push(`AN  - arXiv:${flat(paper.arxiv_id)}`);
+    if (paper.link) lines.push(`UR  - ${flat(paper.link)}`);
+    if (paper.abstract) lines.push(`AB  - ${flat(paper.abstract)}`);
+    lines.push("ER  - ", "");
+  }
+  return lines.join("\r\n");
+}
+
+// One Markdown file with the brief and a numbered reference list.
+export function toMarkdown(record) {
+  const papers = record.papers || [];
+  const counts = validationCountsFor(papers);
+  const lines = [`# ${record.topic}`, ""];
+  lines.push(`Saved: ${formatDate(record.created_at) || "unknown"}`);
+  const meta = [`${papers.length} ${papers.length === 1 ? "paper" : "papers"}`];
+  if (papers.length > 0) meta.push(validationPillText(counts));
+  if (record.llm_used) meta.push(`AI brief · ${record.llm_model || "model"}`);
+  lines.push(meta.join(" · "), "");
+  if (record.report) lines.push(record.report.trim(), "");
+  if (papers.length > 0) {
+    lines.push("## References", "");
+    papers.forEach((paper, index) => {
+      lines.push(`${index + 1}. ${citationText(paper)}`);
+    });
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+export function downloadText(filename, text, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

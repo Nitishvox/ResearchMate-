@@ -45,10 +45,18 @@ export function deleteResearch(id) {
   return request(`/api/research/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export function createResearch(topic, maxResults) {
+export function createResearch(topic, maxResults, focusAreas = []) {
   return request("/api/research", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ topic, max_results: maxResults }),
+    body: JSON.stringify({ topic, max_results: maxResults, focus_areas: focusAreas }),
+  });
+}
+
+export function askResearch(id, question) {
+  return request(`/api/research/${encodeURIComponent(id)}/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
   });
 }

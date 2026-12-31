@@ -23,6 +23,57 @@ const EXAMPLES = [
   "Climate change and coastal cities",
 ];
 
+const LOADING_STEPS = [
+  "Searching arXiv, OpenAlex, Hugging Face and Semantic Scholar",
+  "Removing duplicate papers",
+  "Checking every paper with the validation matrix",
+  "Research agent: collecting key findings",
+  "Review agent: checking findings against abstracts",
+  "Report writer: drafting the report and references",
+];
+
+const DEPTH_KEY = "rm-depth";
+
+function savedDepth() {
+  try {
+    const value = Number(window.localStorage.getItem(DEPTH_KEY));
+    if (DEPTHS.some((option) => option.value === value)) return value;
+  } catch {
+    // Use the default when storage is blocked.
+  }
+  return 8;
+}
+
+function LoadingSteps({ topic }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    setStep(0);
+    const timer = window.setInterval(() => {
+      setStep((value) => Math.min(value + 1, LOADING_STEPS.length - 1));
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [topic]);
+
+  return (
+    <ol className="load-steps" aria-label="Search progress">
+      {LOADING_STEPS.map((label, index) => {
+        const state = index < step ? "done" : index === step ? "active" : "todo";
+        return (
+          <li key={label} className={state}>
+            <span className="step-mark" aria-hidden="true">
+              {state === "done" ? "✓" : state === "active" ? "●" : "·"}
+            </span>
+            <span>
+              {label}
+              {state === "active" && <span className="sr-only"> (in progress)</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 const METHOD_STEPS = [
   {
     title: "Search four sources",
@@ -37,8 +88,8 @@ const METHOD_STEPS = [
     text: "A 9-check validation matrix marks each paper authorised, partial or not authorised.",
   },
   {
-    title: "Write the cited brief",
-    text: "CrewAI agents write the brief and a LangChain editor fixes the citations.",
+    title: "Research, review and write",
+    text: "A research agent collects findings, a review agent checks them, and a report writer drafts the report with a citation editor.",
   },
 ];
 
@@ -82,7 +133,18 @@ function SearchIcon() {
   );
 }
 
-function SearchForm({ topic, setTopic, depth, setDepth, onSubmit, busy, compact, inputRef }) {
+function SearchForm({
+  topic,
+  setTopic,
+  depth,
+  setDepth,
+  focus,
+  setFocus,
+  onSubmit,
+  busy,
+  compact,
+  inputRef,
+}) {
   return (
     <form className={`search-card ${compact ? "compact" : ""}`} onSubmit={onSubmit} role="search">
       <div className="search-row">
@@ -109,7 +171,7 @@ function SearchForm({ topic, setTopic, depth, setDepth, onSubmit, busy, compact,
       {!compact && (
         <div className="depth-row">
           <span className="depth-label" id="depth-label">
-            Papers per source
+            Research depth <span className="depth-note">papers per source</span>
           </span>
           <div className="segmented" role="group" aria-labelledby="depth-label">
             {DEPTHS.map((option) => (
@@ -126,6 +188,28 @@ function SearchForm({ topic, setTopic, depth, setDepth, onSubmit, busy, compact,
           </div>
         </div>
       )}
+      {!compact && (
+        <div className="depth-row focus-row">
+          <label className="depth-label" htmlFor="focus-input">
+            Focus areas
+          </label>
+          <input
+            id="focus-input"
+            className="focus-input"
+            type="text"
+            placeholder="Optional: privacy, cost, safety (comma separated)"
+            value={focus}
+            onChange={(event) => setFocus(event.target.value)}
+            maxLength={240}
+            autoComplete="off"
+          />
+        </div>
+      )}
+      {!compact && (
+        <p className="search-tip">
+          Tip: press <kbd>/</kbd> to focus this box from anywhere on the page.
+        </p>
+      )}
     </form>
   );
 }
@@ -135,12 +219,30 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [active, setActive] = useState(null);
   const [topic, setTopic] = useState("");
-  const [depth, setDepth] = useState(8);
+  const [depth, setDepthState] = useState(savedDepth);
+  const [focus, setFocus] = useState("");
+  const [showTop, setShowTop] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loadingTopic, setLoadingTopic] = useState("");
   const [error, setError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const inputRef = useRef(null);
+
+  const setDepth = useCallback((value) => {
+    setDepthState(value);
+    try {
+      window.localStorage.setItem(DEPTH_KEY, String(value));
+    } catch {
+      // Ignore when storage is blocked.
+    }
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 600);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -162,6 +264,7 @@ export default function App() {
     setBusy(false);
     setError("");
     setTopic("");
+    setFocus("");
     clearHash();
     setShowHistory(false);
     window.scrollTo({ top: 0 });
@@ -225,10 +328,16 @@ export default function App() {
       setShowHistory(false);
       clearHash();
       window.scrollTo({ top: 0 });
+      const areas = focus
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .slice(0, 8);
       try {
-        const record = await createResearch(text, depth);
+        const record = await createResearch(text, depth, areas);
         setActive(record);
         setTopic(record.topic);
+        setFocus((record.focus_areas || []).join(", "));
         window.location.hash = `r/${record.id}`;
         refreshHistory();
       } catch (err) {
@@ -237,7 +346,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [topic, depth, refreshHistory]
+    [topic, depth, focus, refreshHistory]
   );
 
   const handleSubmit = (event) => {
@@ -258,6 +367,21 @@ export default function App() {
       setError(err.message);
     }
   };
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      const tag = (target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+        return;
+      }
+      event.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const serverDown = health === null;
   const agentsOn = health?.crewai_available && health?.langchain_available;
@@ -409,9 +533,10 @@ export default function App() {
               <h2>{loadingTopic ? `Researching “${loadingTopic}”…` : "Opening your search…"}</h2>
               <p>
                 Searching arXiv, OpenAlex, Hugging Face and Semantic Scholar, removing duplicates,
-                checking every paper, then running the reviewer, writer and citation editor. A new
-                search usually takes 10–30 seconds.
+                checking every paper, then running the research, review and report agents with a
+                citation editor. A new search usually takes 20–60 seconds.
               </p>
+              {loadingTopic && <LoadingSteps topic={loadingTopic} />}
             </div>
             <div className="loading-skeleton" aria-hidden="true">
               <div className="sk-row sk-head">
@@ -446,8 +571,8 @@ export default function App() {
             </h1>
             <p className="lede">
               ResearchMate searches four paper sources, removes duplicates, checks every record
-              with a validation matrix, and writes a short brief with numbered citations you can
-              open in the reader.
+              with a validation matrix, and writes a structured research report with numbered
+              citations you can open in the reader.
             </p>
 
             <SearchForm
@@ -455,6 +580,8 @@ export default function App() {
               setTopic={setTopic}
               depth={depth}
               setDepth={setDepth}
+              focus={focus}
+              setFocus={setFocus}
               onSubmit={handleSubmit}
               busy={busy}
               compact={false}
@@ -499,20 +626,37 @@ export default function App() {
               setTopic={setTopic}
               depth={depth}
               setDepth={setDepth}
+              focus={focus}
+              setFocus={setFocus}
               onSubmit={handleSubmit}
               busy={busy}
               compact
               inputRef={inputRef}
             />
-            <ResearchView key={active.id} record={active} />
+            <ResearchView
+              key={active.id}
+              record={active}
+              askEnabled={health === undefined ? undefined : Boolean(health?.groq_configured)}
+            />
           </>
+        )}
+
+        {showTop && (
+          <button
+            type="button"
+            className="to-top"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            aria-label="Back to top"
+          >
+            ↑ Top
+          </button>
         )}
 
         <footer className="foot">
           ResearchMate uses the official arXiv, OpenAlex, Hugging Face papers and Semantic Scholar
-          APIs and respects their rate limits. Searches are kept in memory and reset when the
-          server restarts. Citation numbers in the brief link to the paper table, and every arXiv
-          paper opens in the side-by-side PDF reader.
+          APIs and respects their rate limits. Searches are saved on the server, so your history
+          stays after a restart. Citation numbers in the brief link to the paper table, and every
+          arXiv paper opens in the side-by-side PDF reader.
         </footer>
       </main>
     </div>

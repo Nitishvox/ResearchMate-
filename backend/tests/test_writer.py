@@ -129,5 +129,36 @@ def test_local_summary_counts_sources_and_lists_papers():
 
 def test_local_summary_handles_no_papers():
     text = writer.local_summary("quantum banana", [])
+    assert text.startswith("## Executive summary")
     assert "No papers were found" in text
     assert "quantum banana" in text
+
+
+def test_user_prompt_and_local_summary_include_focus_areas():
+    prompt = writer.build_user_prompt("AI in healthcare", PAPERS, ["cost", "safety"])
+    assert "Focus areas: cost, safety" in prompt
+    assert writer.focus_text(["  cost  ", "safety", ""]) == "cost, safety"
+
+    text = writer.local_summary("AI in healthcare", PAPERS, ["cost"])
+    for heading in (
+        "## Executive summary",
+        "## Key research findings",
+        "## Benefits, challenges and future opportunities",
+        "## Conclusions",
+        "## References",
+    ):
+        assert heading in text
+    assert "Focus areas: cost" in text
+    assert "2 unique papers" in text
+
+
+def test_references_section_lists_papers_with_links_once():
+    text = writer.append_references_section("## Executive summary\nText [1].", PAPERS)
+    assert "## References" in text
+    assert (
+        "- [1] Ada Lovelace, Grace Hopper (2024). AI in diagnosis. arXiv. https://example.org/p"
+        in text
+    )
+    assert "- [2] Ada Lovelace, Grace Hopper (2024). Ethics of clinical AI. Semantic Scholar." in text
+    again = writer.append_references_section(text, PAPERS)
+    assert again.count("## References") == 1

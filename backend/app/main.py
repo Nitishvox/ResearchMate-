@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     await s2.close_client()
 
 
-app = FastAPI(title="ResearchMate API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="ResearchMate API", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=FRONTEND_ORIGINS,
@@ -49,6 +49,7 @@ async def health() -> dict:
     return {
         "status": "ok",
         "groq_configured": config.groq_configured(),
+        "ask_enabled": config.groq_configured(),
         "groq_model": config.groq_model(),
         "semantic_scholar_configured": config.semantic_scholar_configured(),
         "openalex_enabled": True,

@@ -1,13 +1,17 @@
-"""Multi-agent brief writer: CrewAI agents plus a LangChain citation editor.
+"""Multi-agent report writer: three CrewAI agents plus a LangChain citation editor.
 
 Flow:
-1. CrewAI agent "Source quality reviewer" reads the validation matrix and
-   says which papers are safe to cite.
-2. CrewAI agent "Research brief writer" writes the cited brief.
-3. A LangChain chain (ChatPromptTemplate | ChatGroq | StrOutputParser) edits
+1. CrewAI agent "Research Agent" reads the collected papers and lists key
+   findings for the topic and focus areas.
+2. CrewAI agent "Research Review Agent" checks each finding against the
+   paper abstracts and the validation matrix, flags inconsistencies and
+   removes findings that are unsupported, off topic or cite a blocked paper.
+3. CrewAI agent "Report Writer Agent" writes the structured report from the
+   verified findings.
+4. A LangChain chain (ChatPromptTemplate | ChatGroq | StrOutputParser) edits
    the draft and fixes citations.
-4. Plain Python removes citations to papers that are not authorised and
-   appends the deterministic "Source check" section.
+5. Plain Python removes citations to papers that are not authorised and
+   appends the deterministic "Source check" and "References" sections.
 
 The source searching, deduplication, numbering and validation stay in plain
 Python. These agents only read, judge and write.
@@ -29,7 +33,7 @@ from app.validation.matrix import summarize_validation
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 AGENT_STACK = "CrewAI + LangChain"
-CREW_TIMEOUT_SECONDS = 90.0
+CREW_TIMEOUT_SECONDS = 150.0
 EDITOR_TIMEOUT_SECONDS = 60.0
 MAX_BRIEF_CHARS = 6000
 
@@ -168,7 +172,13 @@ def sanitize_brief(text: str, papers: list[Paper]) -> str:
     return text.strip()
 
 
-def _build_crew(topic: str, papers: list[Paper], api_key: str, model: str) -> Any:
+def _build_crew(
+    topic: str,
+    papers: list[Paper],
+    api_key: str,
+    model: str,
+    focus_areas: list[str] | None = None,
+) -> Any:
     from crewai import Agent, Crew, LLM, Process, Task
 
     llm = LLM(
@@ -179,24 +189,45 @@ def _build_crew(topic: str, papers: list[Paper], api_key: str, model: str) -> An
         max_tokens=1400,
     )
 
-    reviewer = Agent(
-        role="Source quality reviewer",
-        goal="Read the validation matrix and say which papers are authorised to cite.",
+    research_agent = Agent(
+        role="Research Agent",
+        goal=(
+            "Read the collected papers and list the key findings for the topic "
+            "and focus areas."
+        ),
         backstory=(
-            "You audit paper metadata for a research assistant. You trust the "
-            "plain-Python validation matrix. You never invent papers or checks."
+            "You collect findings for a research assistant. You use only the "
+            "given paper abstracts. You never invent facts or papers."
         ),
         llm=llm,
         verbose=False,
         allow_delegation=False,
         max_iter=1,
     )
-    brief_writer = Agent(
-        role="Research brief writer",
-        goal="Write a short cited brief that uses authorised papers as evidence.",
+    review_agent = Agent(
+        role="Research Review Agent",
+        goal=(
+            "Check findings against the sources, flag inconsistencies and remove "
+            "irrelevant findings."
+        ),
         backstory=(
-            "You write clear, simple research briefs. Every claim carries a "
-            "square-bracket citation from the numbered paper list."
+            "You audit findings for a research assistant. You compare each "
+            "finding with the paper abstract and the validation matrix. You drop "
+            "anything that is unsupported, off topic or cites a paper that is "
+            "not authorised."
+        ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+        max_iter=1,
+    )
+    report_writer = Agent(
+        role="Report Writer Agent",
+        goal="Write the structured research report from the verified findings.",
+        backstory=(
+            "You write clear, simple research reports. Every claim carries a "
+            "square-bracket citation from the numbered paper list. You use only "
+            "the verified findings from the review agent."
         ),
         llm=llm,
         verbose=False,
@@ -204,55 +235,84 @@ def _build_crew(topic: str, papers: list[Paper], api_key: str, model: str) -> An
         max_iter=1,
     )
 
+    research_task = Task(
+        description=(
+            "Topic: {topic}\n"
+            "Focus areas: {focus_areas}\n\n"
+            "Papers:\n{paper_table}\n\n"
+            "List the key findings for each paper that relate to the topic and "
+            "the focus areas. Use only the title, the abstract and the source check. "
+            "Write one short bullet per finding and start each bullet with the "
+            "paper number, like [1]. Do not write the report."
+        ),
+        expected_output="A short bullet list of key findings: [number] finding.",
+        agent=research_agent,
+    )
+
     review_task = Task(
         description=(
-            "Topic: {topic}\n\n"
+            "Topic: {topic}\n"
+            "Focus areas: {focus_areas}\n\n"
             "Validation summary:\n{validation_summary}\n\n"
             "Papers:\n{paper_table}\n\n"
-            "List each paper number and its status (authorised, partial or not authorised). "
-            "For partial or not authorised papers, name the failed check in one short phrase. "
-            "Do not write a brief."
+            "Check every key finding from the Research Agent against the abstract "
+            "of its paper. Keep the findings that the abstract supports and that "
+            "relate to the topic or focus areas. Remove findings that are not "
+            "supported, that are off topic, or that cite a paper marked not "
+            "authorised. Flag each inconsistency in one short phrase. Also list "
+            "each partial or not authorised paper and name the failed check. "
+            "Do not write the report."
         ),
         expected_output=(
-            "A short list: [number] status - reason (reasons only for partial or "
-            "not authorised papers)."
+            "Verified findings as bullets with [n] citations, a short 'Removed or "
+            "flagged' list, and the source status of partial or not authorised papers."
         ),
-        agent=reviewer,
+        agent=review_agent,
+        context=[research_task],
     )
 
     write_task = Task(
         description=(
             writer.SYSTEM_PROMPT
-            + "\n\nTopic: {topic}\n\n"
+            + "\n\nTopic: {topic}\n"
+            "Focus areas: {focus_areas}\n\n"
             "Validation summary:\n{validation_summary}\n\n"
             "Papers:\n{paper_table}\n\n"
-            "Follow the reviewer notes above. Use square-bracket citations only, "
-            "like [1] or [2][5]. Do not cite a paper that is not authorised."
+            "Write the report from the verified findings and reviewer notes above. "
+            "Use square-bracket citations only, like [1] or [2][5]. Do not cite a "
+            "paper that is not authorised."
         ),
         expected_output=(
-            "A Markdown brief with the sections Overview, Key findings, Themes, "
-            "Gaps and next steps, using [n] citations only."
+            "A Markdown report with the sections Executive summary, Key research "
+            "findings, Benefits, challenges and future opportunities, Conclusions, "
+            "using [n] citations only."
         ),
-        agent=brief_writer,
+        agent=report_writer,
         context=[review_task],
     )
 
     return Crew(
-        agents=[reviewer, brief_writer],
-        tasks=[review_task, write_task],
+        agents=[research_agent, review_agent, report_writer],
+        tasks=[research_task, review_task, write_task],
         process=Process.sequential,
         verbose=False,
     )
 
 
 async def _default_crew_runner(
-    *, topic: str, papers: list[Paper], api_key: str, model: str
+    *,
+    topic: str,
+    papers: list[Paper],
+    api_key: str,
+    model: str,
+    focus_areas: list[str] | None = None,
 ) -> str:
-    crew = _build_crew(topic, papers, api_key, model)
+    crew = _build_crew(topic, papers, api_key, model, focus_areas)
     result = await asyncio.wait_for(
         crew.kickoff_async(
             inputs={
                 "topic": topic,
+                "focus_areas": writer.focus_text(focus_areas) or "none given",
                 "validation_summary": validation_summary_text(papers),
                 "paper_table": build_paper_table(papers),
             }
@@ -268,17 +328,19 @@ async def _default_crew_runner(
     return str(raw).strip()
 
 
-EDITOR_SYSTEM_PROMPT = """You are the citation editor of a research assistant. You get a Markdown brief written from a numbered paper list.
-Rewrite the brief so it is correct and clean:
-- Keep these four headings in order: ## Overview, ## Key findings, ## Themes, ## Gaps and next steps.
+EDITOR_SYSTEM_PROMPT = """You are the citation editor of a research assistant. You get a Markdown report written from a numbered paper list.
+Rewrite the report so it is correct and clean:
+- Keep these four headings in order: ## Executive summary, ## Key research findings, ## Benefits, challenges and future opportunities, ## Conclusions.
 - Keep every citation in square brackets, like [1] or [2][5]. Never use wide brackets like that or round brackets.
 - Use only citation numbers from 1 to the number given below.
 - Remove any citation to a paper the reviewer marked not authorised.
 - Do not add facts, numbers, authors or citations that are not in the draft.
-- Keep the brief under 350 words. Use simple English.
-- Return only the corrected Markdown brief. No preamble, no paper list, no Source check section."""
+- Cover the focus areas when the draft does.
+- Keep the report under 400 words. Use simple English.
+- Return only the corrected Markdown report. No preamble, no paper list, no References section."""
 
 EDITOR_HUMAN_PROMPT = """Topic: {topic}
+Focus areas: {focus_areas}
 
 Allowed citation numbers: 1 to {paper_count}.
 Do not cite these paper numbers (not authorised): {blocked}.
@@ -291,7 +353,13 @@ Draft:
 
 
 async def _default_editor_runner(
-    *, draft: str, topic: str, papers: list[Paper], api_key: str, model: str
+    *,
+    draft: str,
+    topic: str,
+    papers: list[Paper],
+    api_key: str,
+    model: str,
+    focus_areas: list[str] | None = None,
 ) -> str:
     from langchain_core.output_parsers import StrOutputParser
     from langchain_core.prompts import ChatPromptTemplate
@@ -308,6 +376,7 @@ async def _default_editor_runner(
         chain.ainvoke(
             {
                 "topic": topic,
+                "focus_areas": writer.focus_text(focus_areas) or "none given",
                 "paper_count": len(papers),
                 "blocked": blocked,
                 "validation_summary": validation_summary_text(papers),
@@ -327,6 +396,7 @@ async def write_with_crew(
     topic: str,
     papers: list[Paper],
     *,
+    focus_areas: list[str] | None = None,
     api_key: str | None = None,
     model: str | None = None,
     crew_runner: CrewRunner | None = None,
@@ -347,21 +417,36 @@ async def write_with_crew(
     run_crew = crew_runner or _default_crew_runner
     run_editor = editor_runner or _default_editor_runner
 
-    draft = str(await run_crew(topic=topic, papers=papers, api_key=key, model=chosen_model)).strip()
+    draft = str(
+        await run_crew(
+            topic=topic,
+            papers=papers,
+            focus_areas=focus_areas,
+            api_key=key,
+            model=chosen_model,
+        )
+    ).strip()
     if not draft:
         raise CrewError("The CrewAI agents returned an empty draft")
 
     edited = str(
-        await run_editor(draft=draft, topic=topic, papers=papers, api_key=key, model=chosen_model)
+        await run_editor(
+            draft=draft,
+            topic=topic,
+            papers=papers,
+            focus_areas=focus_areas,
+            api_key=key,
+            model=chosen_model,
+        )
     ).strip()
     if not edited:
         edited = draft
     # A broken editor answer must not lose the sections the writer produced.
-    if "## Overview" not in edited and "## Overview" in draft:
+    if writer.FIRST_HEADING not in edited and writer.FIRST_HEADING in draft:
         edited = draft
 
     text = sanitize_brief(edited, papers)
-    if "## Overview" not in text:
+    if writer.FIRST_HEADING not in text:
         text = sanitize_brief(draft, papers)
     if not text:
         raise CrewError("The multi-agent writer returned an empty brief")

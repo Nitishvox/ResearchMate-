@@ -122,7 +122,7 @@ def test_empty_result_skips_ai_writers(monkeypatch):
 
 def test_research_uses_crewai_and_langchain_when_available(monkeypatch):
     async def fake_write_with_crew(topic, papers, **kwargs):
-        return "## Overview\nAI helps doctors [1][2].", "openai/gpt-oss-120b"
+        return "## Executive summary\nAI helps doctors [1][2].", "openai/gpt-oss-120b"
 
     def fail_if_called(*args, **kwargs):
         raise AssertionError("The direct writer must not run when the crew succeeds")
@@ -144,8 +144,10 @@ def test_research_uses_crewai_and_langchain_when_available(monkeypatch):
         assert record["llm_used"] is True
         assert record["llm_model"] == "openai/gpt-oss-120b"
         assert record["agent_stack"] == "CrewAI + LangChain"
-        assert record["report"].startswith("## Overview\nAI helps doctors [1][2].")
+        assert record["report"].startswith("## Executive summary\nAI helps doctors [1][2].")
         assert "## Source check" in record["report"]
+        assert "## References" in record["report"]
+        assert "https://arxiv.org/abs/2401.00001" in record["report"]
         assert record["notes"] and "Semantic Scholar is off" in record["notes"][0]
         assert client.delete(f"/api/research/{record['id']}").status_code == 204
 
@@ -155,7 +157,7 @@ def test_crew_failure_falls_back_to_the_direct_writer(monkeypatch):
         raise crew.CrewError("CrewAI timeout")
 
     async def fake_write_with_groq(topic, papers, **kwargs):
-        return "## Overview\nDirect brief [1].", "openai/gpt-oss-120b"
+        return "## Executive summary\nDirect brief [1].", "openai/gpt-oss-120b"
 
     monkeypatch.setattr(arxiv, "search", fake_arxiv_search)
     patch_extra_sources(monkeypatch)
@@ -177,6 +179,7 @@ def test_crew_failure_falls_back_to_the_direct_writer(monkeypatch):
         assert any("Multi-agent brief failed" in note for note in record["notes"])
         assert "Direct brief [1]" in record["report"]
         assert "## Source check" in record["report"]
+        assert "## References" in record["report"]
         assert client.delete(f"/api/research/{record['id']}").status_code == 204
 
 
@@ -198,6 +201,54 @@ def test_source_failure_is_reported_and_other_sources_continue(monkeypatch):
         assert len(record["papers"]) == 2
         assert "OpenAlex search failed: HTTP 403 daily budget used" in record["notes"]
         assert client.delete(f"/api/research/{record['id']}").status_code == 204
+
+
+def test_focus_areas_shape_the_search_and_the_report(monkeypatch):
+    monkeypatch.setattr(arxiv, "search", fake_arxiv_search)
+    patch_extra_sources(monkeypatch)
+    monkeypatch.setattr(config, "semantic_scholar_configured", lambda: False)
+    monkeypatch.setattr(config, "groq_configured", lambda: False)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/research",
+            json={
+                "topic": "AI in healthcare",
+                "max_results": 1,
+                "focus_areas": [" ethics ", "", "Ethics"],
+            },
+        )
+        assert response.status_code == 200
+        record = response.json()
+
+        assert record["focus_areas"] == ["ethics"]
+        assert [paper["title"] for paper in record["papers"]] == ["Ethics of clinical AI"]
+
+        report = record["report"]
+        for heading in (
+            "## Executive summary",
+            "## Key research findings",
+            "## Benefits, challenges and future opportunities",
+            "## Conclusions",
+            "## References",
+            "## Source check",
+        ):
+            assert heading in report
+        assert "Focus areas: ethics" in report
+        assert "https://arxiv.org/abs/2401.00002" in report
+        assert "1 unique papers" in report
+        assert client.delete(f"/api/research/{record['id']}").status_code == 204
+
+
+def test_research_rejects_too_many_focus_areas(monkeypatch):
+    monkeypatch.setattr(config, "semantic_scholar_configured", lambda: False)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/research",
+            json={"topic": "AI", "focus_areas": [f"area {index}" for index in range(9)]},
+        )
+        assert response.status_code == 422
 
 
 def test_research_validates_input(monkeypatch):

@@ -1,14 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "./Markdown.jsx";
 import { PaperCard, PaperTable, Reader } from "./PaperViews.jsx";
+import { askResearch } from "./api.js";
 import {
   citationText,
+  downloadText,
+  fileSlug,
   formatDate,
   sourceLabel,
+  toBibTeX,
+  toMarkdown,
+  toRIS,
   validationCountsFor,
   validationPillClass,
   validationPillText,
 } from "./format.js";
+
+const ASK_SUGGESTIONS = [
+  "What are the main findings?",
+  "What methods do these papers use?",
+  "What are the limits or gaps?",
+  "Where do the papers disagree?",
+];
 
 const MIN_YEAR_OPTIONS = [
   { value: "", label: "Any year" },
@@ -27,6 +40,23 @@ const SORT_OPTIONS = [
 ];
 
 const STATUS_OPTIONS = ["authorised", "partial", "not_authorised"];
+
+// Top-level report sections (## headings). Ids match the ones Markdown gives
+// each heading, in the same order, so the section chips can jump to them.
+function reportSections(markdown) {
+  const sections = [];
+  let index = -1;
+  for (const raw of (markdown || "").replace(/\r\n/g, "\n").split("\n")) {
+    const match = raw.trim().match(/^(#{1,6})\s+(.*)$/);
+    if (!match) continue;
+    index += 1;
+    if (match[1].length === 2) {
+      const title = match[2].replace(/[*`]/g, "").trim();
+      if (title) sections.push({ id: `md-sec-${index}`, title });
+    }
+  }
+  return sections;
+}
 
 function compareRows(sort) {
   return (a, b) => {
@@ -49,7 +79,7 @@ function compareRows(sort) {
   };
 }
 
-export default function ResearchView({ record }) {
+export default function ResearchView({ record, askEnabled }) {
   const papers = record.papers || [];
   const [tab, setTab] = useState("brief");
   const [view, setView] = useState("table");
@@ -61,7 +91,12 @@ export default function ResearchView({ record }) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [minYear, setMinYear] = useState("");
   const [copied, setCopied] = useState(null);
+  const [askItems, setAskItems] = useState([]);
+  const [askInput, setAskInput] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState("");
   const copyTimer = useRef(null);
+  const askId = useRef(0);
   const tabRefs = useRef({});
 
   useEffect(
@@ -115,6 +150,15 @@ export default function ResearchView({ record }) {
     setMinYear("");
   }, []);
 
+  const sections = useMemo(() => reportSections(record.report), [record.report]);
+
+  const jumpToSection = useCallback((id) => {
+    const node = document.getElementById(id);
+    if (!node) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+  }, []);
+
   const handleCopy = useCallback(async (text, key) => {
     let ok = false;
     if (navigator.clipboard && window.isSecureContext) {
@@ -156,7 +200,45 @@ export default function ResearchView({ record }) {
     [papers.length]
   );
 
-  const availableTabs = ["brief", "papers", ...(readerIndex !== null ? ["reader"] : [])];
+  const submitAsk = useCallback(
+    async (rawQuestion) => {
+      const question = (rawQuestion ?? askInput).trim();
+      if (question.length < 2) {
+        setAskError("Type a question with at least 2 characters.");
+        return;
+      }
+      if (asking) return;
+      askId.current += 1;
+      const id = askId.current;
+      setAskError("");
+      setAsking(true);
+      setAskInput("");
+      setAskItems((items) => [...items, { id, question, answer: "", model: "", error: "" }]);
+      try {
+        const data = await askResearch(record.id, question);
+        setAskItems((items) =>
+          items.map((item) =>
+            item.id === id ? { ...item, answer: data.answer, model: data.model } : item
+          )
+        );
+      } catch (err) {
+        setAskItems((items) =>
+          items.map((item) => (item.id === id ? { ...item, error: err.message } : item))
+        );
+      } finally {
+        setAsking(false);
+      }
+    },
+    [askInput, asking, record.id]
+  );
+
+  const availableTabs = [
+    "brief",
+    "papers",
+    ...(papers.length > 0 ? ["ask"] : []),
+    ...(readerIndex !== null ? ["reader"] : []),
+  ];
+  const slug = fileSlug(record.topic);
 
   const handleTabKeyDown = (event) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -189,11 +271,42 @@ export default function ResearchView({ record }) {
           )}
           {papers.length > 0 &&
             (record.llm_used ? (
-              <span className="pill ai">AI brief · {record.llm_model}</span>
+              <span className="pill ai">AI report · {record.llm_model}</span>
             ) : (
               <span className="pill plain">Automatic summary</span>
             ))}
           {record.agent_stack && <span className="pill stack">{record.agent_stack}</span>}
+        </div>
+        {record.focus_areas && record.focus_areas.length > 0 && (
+          <p className="focus-line">Focus areas: {record.focus_areas.join(", ")}</p>
+        )}
+        <div className="export-row" role="group" aria-label="Export this research">
+          <span className="export-label">Export</span>
+          {papers.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => downloadText(`${slug}.bib`, toBibTeX(record), "application/x-bibtex")}
+              >
+                Citations (.bib)
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => downloadText(`${slug}.ris`, toRIS(record), "application/x-research-info-systems")}
+              >
+                Citations (.ris)
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            onClick={() => downloadText(`${slug}.md`, toMarkdown(record), "text/markdown")}
+          >
+            Report + references (.md)
+          </button>
         </div>
       </header>
 
@@ -219,7 +332,7 @@ export default function ResearchView({ record }) {
           className={tabClass("brief")}
           onClick={() => setTab("brief")}
         >
-          Brief
+          Report
         </button>
         <button
           type="button"
@@ -236,6 +349,23 @@ export default function ResearchView({ record }) {
         >
           Papers <span className="tab-count num">{papers.length}</span>
         </button>
+        {papers.length > 0 && (
+          <button
+            type="button"
+            role="tab"
+            id="tab-ask"
+            aria-selected={tab === "ask"}
+            aria-controls="panel-ask"
+            tabIndex={tab === "ask" ? 0 : -1}
+            ref={(node) => {
+              tabRefs.current.ask = node;
+            }}
+            className={tabClass("ask")}
+            onClick={() => setTab("ask")}
+          >
+            Ask
+          </button>
+        )}
         {readerIndex !== null && (
           <button
             type="button"
@@ -268,15 +398,30 @@ export default function ResearchView({ record }) {
           tabIndex={0}
         >
           <div className="brief-head">
-            <span className="brief-label">Summary</span>
+            <span className="brief-label">Research report</span>
             <button
               type="button"
               className="btn btn-ghost btn-xs"
               onClick={() => handleCopy(record.report, "brief")}
             >
-              {copied === "brief" ? "Copied" : copied === "error" ? "Copy failed" : "Copy brief"}
+              {copied === "brief" ? "Copied" : copied === "error" ? "Copy failed" : "Copy report"}
             </button>
           </div>
+          {sections.length > 1 && (
+            <nav className="toc" aria-label="Report sections">
+              <span className="toc-label">Sections</span>
+              {sections.map((section) => (
+                <button
+                  key={section.id}
+                  type="button"
+                  className="chip toc-chip"
+                  onClick={() => jumpToSection(section.id)}
+                >
+                  {section.title}
+                </button>
+              ))}
+            </nav>
+          )}
           <Markdown text={record.report} onCitation={papers.length > 0 ? openReader : undefined} />
           {papers.length > 0 && (
             <p className="brief-hint">
@@ -299,7 +444,7 @@ export default function ResearchView({ record }) {
             <h2>Papers</h2>
             <span className="papers-count">
               {papers.length} {papers.length === 1 ? "paper" : "papers"} · numbered as cited in the
-              brief
+              report
             </span>
           </div>
 
@@ -454,6 +599,7 @@ export default function ResearchView({ record }) {
                 <PaperTable
                   rows={rows}
                   sort={sort}
+                  onSort={setSort}
                   expandedNumber={expandedNumber}
                   onToggle={(number) =>
                     setExpandedNumber((current) => (current === number ? null : number))
@@ -477,6 +623,100 @@ export default function ResearchView({ record }) {
                 </div>
               )}
             </>
+          )}
+        </section>
+      )}
+
+      {tab === "ask" && (
+        <section
+          className="ask-panel card"
+          id="panel-ask"
+          role="tabpanel"
+          aria-labelledby="tab-ask"
+          tabIndex={0}
+        >
+          <div className="brief-head">
+            <span className="brief-label">Ask about these papers</span>
+            {askEnabled === false && (
+              <span className="ask-off">Add GROQ_API_KEY to the backend to ask questions.</span>
+            )}
+          </div>
+          <form
+            className="ask-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submitAsk();
+            }}
+          >
+            <label className="sr-only" htmlFor="ask-input">
+              Question about these papers
+            </label>
+            <input
+              id="ask-input"
+              className="ask-input"
+              type="text"
+              placeholder="Ask a question about the papers…"
+              value={askInput}
+              onChange={(event) => setAskInput(event.target.value)}
+              maxLength={500}
+              autoComplete="off"
+            />
+            <button
+              className="btn btn-primary btn-sm"
+              type="submit"
+              disabled={asking || askInput.trim().length < 2}
+            >
+              {asking ? "Thinking…" : "Ask"}
+            </button>
+          </form>
+          {askError && (
+            <p className="ask-error" role="alert">
+              {askError}
+            </p>
+          )}
+          {askItems.length === 0 && (
+            <div className="examples ask-suggestions">
+              <span>Try:</span>
+              {ASK_SUGGESTIONS.map((question) => (
+                <button
+                  key={question}
+                  type="button"
+                  className="chip"
+                  onClick={() => submitAsk(question)}
+                  disabled={asking}
+                >
+                  {question}
+                </button>
+              ))}
+            </div>
+          )}
+          {askItems.length > 0 && (
+            <ol className="ask-list">
+              {askItems.map((item) => (
+                <li key={item.id} className="ask-item">
+                  <p className="ask-question">{item.question}</p>
+                  {item.answer && (
+                    <>
+                      <Markdown text={item.answer} onCitation={openReader} />
+                      {item.model && (
+                        <p className="ask-meta">
+                          Answer from {item.model}. Click a citation mark like [1] to open that
+                          paper in the reader.
+                        </p>
+                      )}
+                    </>
+                  )}
+                  {!item.answer && !item.error && (
+                    <p className="ask-meta">Reading the papers…</p>
+                  )}
+                  {item.error && (
+                    <p className="ask-error" role="alert">
+                      {item.error}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ol>
           )}
         </section>
       )}

@@ -7,3 +7,4 @@ pytest>=8.4,<9.0
 crewai>=1.15,<2.0
 langchain-core>=1.0,<2.0
 langchain-groq>=1.0,<2.0
+temporalio==1.37.0; python_version >= "3.11"

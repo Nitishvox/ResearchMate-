@@ -19,22 +19,31 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TIMEOUT_SECONDS = 90.0
 MAX_ABSTRACT_CHARS = 650
 
-SYSTEM_PROMPT = """You are the writer of a research assistant. You get a topic and a numbered list of real papers.
-Write a short, clear brief in Markdown with these sections:
-## Overview
-Two or three sentences that answer the topic using only the papers.
-## Key findings
+REPORT_HEADINGS = (
+    "Executive summary",
+    "Key research findings",
+    "Benefits, challenges and future opportunities",
+    "Conclusions",
+)
+FIRST_HEADING = f"## {REPORT_HEADINGS[0]}"
+
+SYSTEM_PROMPT = """You are the Report Writer Agent of a research assistant. You get a topic and a numbered list of real papers.
+Write a structured research report in Markdown with these sections, in this order:
+## Executive summary
+Two or three sentences that introduce the topic and answer it using only the papers.
+## Key research findings
 Three to six bullet points. Cite each point with the paper numbers in square brackets, like [1] or [2][5].
-## Themes
-Two to four bullet points about common ideas, methods or disagreements between the papers. Cite numbers.
-## Gaps and next steps
-One or two sentences about what the papers do not cover.
+## Benefits, challenges and future opportunities
+Two to four bullet points about benefits, challenges and future opportunities. Cite numbers.
+## Conclusions
+One or two sentences that sum up the findings and what they mean.
 Rules:
 - Use only the given papers. Do not invent facts, numbers, authors or citations.
 - Each paper has a source-check status: authorised, partial or not authorised. Use authorised papers as evidence. Do not cite a paper marked not authorised.
 - Cite only numbers from the list. Use square brackets only, like [1] or [2][5]. Never use 【1】 or (1).
-- Keep the whole brief under 350 words. Use simple English.
-- Do not add a title or a reference list at the end."""
+- If focus areas are given, cover each one where the papers allow it.
+- Keep the whole report under 400 words. Use simple English.
+- Do not add a title or a reference list at the end; the app adds the references."""
 
 
 class GroqError(Exception):
@@ -61,8 +70,20 @@ def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def build_user_prompt(topic: str, papers: list[Paper]) -> str:
-    lines = [f"Topic: {topic}", "", "Papers:"]
+def focus_text(focus_areas: list[str] | None) -> str:
+    """Turn the focus areas into one short line of text."""
+    items = [" ".join(str(item).split()) for item in (focus_areas or []) if str(item).strip()]
+    return ", ".join(items)
+
+
+def build_user_prompt(
+    topic: str, papers: list[Paper], focus_areas: list[str] | None = None
+) -> str:
+    lines = [f"Topic: {topic}"]
+    focus = focus_text(focus_areas)
+    if focus:
+        lines.append(f"Focus areas: {focus}")
+    lines += ["", "Papers:"]
     for index, paper in enumerate(papers, start=1):
         authors = ", ".join(paper.authors[:3])
         if len(paper.authors) > 3:
@@ -85,6 +106,7 @@ async def write_with_groq(
     topic: str,
     papers: list[Paper],
     *,
+    focus_areas: list[str] | None = None,
     api_key: str | None = None,
     model: str | None = None,
     client: httpx.AsyncClient | None = None,
@@ -100,10 +122,13 @@ async def write_with_groq(
     payload = {
         "model": chosen_model,
         "temperature": 0.2,
-        "max_tokens": 1200,
+        "max_tokens": 1600,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": build_user_prompt(topic, papers)},
+            {
+                "role": "user",
+                "content": build_user_prompt(topic, papers, focus_areas),
+            },
         ],
     }
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -174,11 +199,47 @@ def append_validation_section(text: str, papers: list[Paper]) -> str:
     return text.rstrip() + "\n\n" + section
 
 
-def local_summary(topic: str, papers: list[Paper]) -> str:
-    """Plain Python brief used when no LLM answer is available."""
+def reference_lines(papers: list[Paper]) -> list[str]:
+    """Numbered reference list with links, built from the paper records."""
+    lines: list[str] = []
+    for index, paper in enumerate(papers, start=1):
+        authors = ", ".join(paper.authors[:3])
+        if len(paper.authors) > 3:
+            authors += " et al."
+        year = str(paper.year) if paper.year else "n.d."
+        title = _shorten(paper.title or "Untitled", 160).rstrip(".")
+        venue = (paper.venue or SOURCE_LABELS.get(paper.source, paper.source)).strip()
+        link = paper.link or (f"https://doi.org/{paper.doi}" if paper.doi else "")
+        entry = f"- [{index}] {authors or 'Authors unknown'} ({year}). {title}. {venue}."
+        if link:
+            entry += f" {link}"
+        if paper.validation is not None and paper.validation.status == "not_authorised":
+            entry += " (Source check: not authorised.)"
+        lines.append(entry)
+    return lines
+
+
+def append_references_section(text: str, papers: list[Paper]) -> str:
+    """Add the numbered reference list with links at the end of the report."""
+    if not papers or "## References" in text:
+        return text
+    section = "\n".join(["## References", *reference_lines(papers)])
+    return text.rstrip() + "\n\n" + section
+
+
+def finish_report(text: str, papers: list[Paper]) -> str:
+    """Add the Source check and the References sections when they are missing."""
+    text = append_validation_section(text, papers)
+    return append_references_section(text, papers)
+
+
+def local_summary(
+    topic: str, papers: list[Paper], focus_areas: list[str] | None = None
+) -> str:
+    """Plain Python report used when no LLM answer is available."""
     if not papers:
         return (
-            f"## Overview\nNo papers were found for **{topic}**.\n\n"
+            f"{FIRST_HEADING}\nNo papers were found for **{topic}**.\n\n"
             "Try fewer or broader words, or check the spelling. "
             'Short keyword topics work best, for example "AI in healthcare".'
         )
@@ -193,11 +254,13 @@ def local_summary(topic: str, papers: list[Paper]) -> str:
 
     source_text = ", ".join(f"{count} from {name}" for name, count in source_counts.items())
     year_text = f" They were published between {min(years)} and {max(years)}." if years else ""
+    focus = focus_text(focus_areas)
+    focus_sentence = f" Focus areas: {focus}." if focus else ""
     lines = [
-        "## Overview",
-        f"This search found **{len(papers)} unique papers** about **{topic}** ({source_text}).{year_text}",
+        FIRST_HEADING,
+        f"This search found **{len(papers)} unique papers** about **{topic}** ({source_text}).{year_text}{focus_sentence}",
         "",
-        "## Papers at a glance",
+        "## Key research findings",
     ]
     for index, paper in enumerate(papers[:12], start=1):
         name = SOURCE_LABELS.get(paper.source, paper.source)
@@ -205,12 +268,23 @@ def local_summary(topic: str, papers: list[Paper]) -> str:
         lines.append(f"- [{index}] {paper.title} ({year}, {name})")
     if len(papers) > 12:
         lines.append(f"- …and {len(papers) - 12} more in the list below.")
+    lines += [
+        "",
+        "## Benefits, challenges and future opportunities",
+        "An AI key is needed to write this section from the papers. "
+        "The automatic summary does not guess.",
+        "",
+        "## Conclusions",
+        "This automatic summary lists the papers found. It does not draw conclusions. "
+        "Add a Groq API key to get an AI-written report.",
+    ]
+    lines += ["", "## References", *reference_lines(papers)]
     lines += ["", "## Source check", *validation_lines(papers)]
     lines += [
         "",
         "## Note",
-        "This is an automatic summary. Add a Groq API key to get an AI-written brief "
-        "with key findings and themes.",
+        "This is an automatic summary. Add a Groq API key to get an AI-written report "
+        "with key findings, benefits, challenges and conclusions.",
     ]
     return "\n".join(lines)
 

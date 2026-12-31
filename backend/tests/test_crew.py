@@ -89,16 +89,17 @@ def test_write_with_crew_runs_both_stages_and_sanitizes_the_answer():
 
     async def fake_crew_runner(**kwargs):
         calls["crew"] = kwargs
-        return "## Overview\nDraft about AI [1][2][3][9]."
+        return "## Executive summary\nDraft about AI [1][2][3][9]."
 
     async def fake_editor_runner(**kwargs):
         calls["editor"] = kwargs
-        return "## Overview\nEdited brief about AI [1] and [3] and [9]."
+        return "## Executive summary\nEdited brief about AI [1] and [3] and [9]."
 
     text, model = asyncio.run(
         crew.write_with_crew(
             "AI in research",
             papers,
+            focus_areas=["ethics"],
             api_key="test-key",
             crew_runner=fake_crew_runner,
             editor_runner=fake_editor_runner,
@@ -110,11 +111,13 @@ def test_write_with_crew_runs_both_stages_and_sanitizes_the_answer():
     assert "[1]" in text
     assert "[3]" not in text
     assert "[9]" not in text
-    assert "## Overview" in text
+    assert "## Executive summary" in text
 
     assert calls["crew"]["api_key"] == "test-key"
     assert calls["crew"]["papers"] == papers
-    assert calls["editor"]["draft"].startswith("## Overview")
+    assert calls["crew"]["focus_areas"] == ["ethics"]
+    assert calls["editor"]["draft"].startswith("## Executive summary")
+    assert calls["editor"]["focus_areas"] == ["ethics"]
     assert calls["editor"]["model"] == config.groq_model()
 
 
@@ -122,7 +125,7 @@ def test_write_with_crew_keeps_draft_when_editor_drops_the_overview():
     papers = make_papers()
 
     async def fake_crew_runner(**kwargs):
-        return "## Overview\nDraft about AI [1].\n\n## Key findings\n- A point [1]."
+        return "## Executive summary\nDraft about AI [1].\n\n## Key research findings\n- A point [1]."
 
     async def bad_editor(**kwargs):
         return "Sorry, here is a rewrite without headings [1]."
@@ -144,7 +147,7 @@ def test_write_with_crew_rejects_empty_inputs():
         return "   "
 
     async def fake_editor(**kwargs):
-        return "## Overview\nNever used."
+        return "## Executive summary\nNever used."
 
     with pytest.raises(crew.CrewError, match="empty draft"):
         asyncio.run(
