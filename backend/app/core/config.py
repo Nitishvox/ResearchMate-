@@ -50,3 +50,9 @@ def groq_model() -> str:
 
 def groq_configured() -> bool:
     return bool(groq_api_key())
+
+
+def frontend_origins() -> list[str]:
+    """Extra browser origins allowed by CORS, from FRONTEND_ORIGINS (comma separated)."""
+    value = os.environ.get("FRONTEND_ORIGINS", "")
+    return [item.strip().rstrip("/") for item in value.split(",") if item.strip()]

@@ -67,8 +67,9 @@ validation matrix and the automatic summary all work with no keys.
 | `OPENALEX_MAILTO` | No | Email for the OpenAlex polite pool |
 | `HF_PAPERS_MONTH` | No | Hugging Face papers month, `YYYY-MM` |
 | `RESEARCHMATE_DB` | No | Path of the SQLite history file |
+| `FRONTEND_ORIGINS` | For deploy | Extra browser origins allowed by CORS, comma separated (for example `https://researchmate.vercel.app`). `https://*.vercel.app` is always allowed. |
 
-The frontend needs no environment variables. It calls relative `/api/*` paths.
+The frontend uses one optional variable: `VITE_API_URL` (the backend URL, for example `https://my-backend.onrender.com`). When it is empty, the app calls relative `/api/*` paths.
 
 ## Deploy
 
@@ -77,14 +78,17 @@ the 500 MB limit, serverless functions lose the local SQLite file, and searches
 take longer than the 10 s Hobby limit. Use two hosts:
 
 1. **Backend on a host that runs a long-lived server** (for example Render,
-   Railway or Fly.io). Start command:
-   `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
-   from the `backend` folder, with `GROQ_API_KEY` set in the host settings.
-   Use one worker so the arXiv rate limiter is shared.
-2. **Frontend on Vercel.** Import this repo, set **Root Directory** to
-   `frontend`, and deploy. `frontend/vercel.json` sends `/api/*` to the backend.
-   Replace `https://your-backend.example.com` in that file with your real
-   backend URL (keep the `/api/:path*` at the end), then commit and redeploy.
+   Railway or Fly.io). Use the `backend` folder as the root. Build command:
+   `pip install -r requirements.txt`. Start command:
+   `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`.
+   Set `GROQ_API_KEY` (and any other keys) in the host settings. Use one
+   worker so the arXiv rate limiter is shared. Open `https://<backend>/api/health`
+   to check that it runs.
+2. **Frontend on Vercel.** Import this repo. Set **Root Directory** to
+   `frontend`. Add the variable `VITE_API_URL` = your backend URL (no trailing
+   slash and no `/api`). Deploy. The app then calls the backend directly, and
+   the backend allows `https://*.vercel.app` origins. To also allow a custom
+   domain, add it to `FRONTEND_ORIGINS` on the backend host.
 
 ## Notes
 

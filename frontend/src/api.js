@@ -1,7 +1,12 @@
+// Set VITE_API_URL (for example https://my-backend.onrender.com) to call a
+// backend on another host. When it is empty, relative /api paths are used
+// (local dev server proxy or a Vercel rewrite).
+const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
 async function request(path, options) {
   let response;
   try {
-    response = await fetch(path, options);
+    response = await fetch(`${API_BASE}${path}`, options);
   } catch {
     throw new Error(
       "Cannot reach the server. Start the backend on port 8000 and try again."

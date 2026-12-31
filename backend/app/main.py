@@ -23,6 +23,8 @@ FRONTEND_ORIGINS = [
     "http://127.0.0.1:4173",
     "http://localhost:4173",
 ]
+# Deployed frontends: Vercel production and preview URLs (*.vercel.app).
+FRONTEND_ORIGIN_REGEX = r"https://[a-z0-9-]+\.vercel\.app"
 
 
 @asynccontextmanager
@@ -37,7 +39,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ResearchMate API", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=FRONTEND_ORIGINS,
+    allow_origins=FRONTEND_ORIGINS + config.frontend_origins(),
+    allow_origin_regex=FRONTEND_ORIGIN_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
 )
